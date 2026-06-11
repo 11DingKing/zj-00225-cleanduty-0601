@@ -1,0 +1,441 @@
+const express = require("express");
+const router = express.Router();
+const {
+  Department,
+  Staff,
+  ViolationRecord,
+  TalkRecord,
+  RuleItem,
+  Inspection,
+} = require("../models");
+const { Op, fn, col, literal } = require("sequelize");
+
+router.get("/overview", async (req, res) => {
+  try {
+    const totalDepartments = await Department.count({
+      where: { isActive: true },
+    });
+    const totalStaff = await Staff.count({ where: { isActive: true } });
+    const totalViolations = await ViolationRecord.count({
+      where: { status: { [Op.in]: ["已确认", "已处理"] } },
+    });
+    const totalTalks = await TalkRecord.count();
+    const pendingViolations = await ViolationRecord.count({
+      where: { status: { [Op.in]: ["待核实", "核实中"] } },
+    });
+    const warningStaff = await Staff.count({
+      where: { isUnderWarning: true, isActive: true },
+    });
+    const pendingRectification = await TalkRecord.count({
+      where: { status: { [Op.in]: ["待谈话", "整改中"] } },
+    });
+
+    const avgScore =
+      totalStaff > 0
+        ? Math.round(
+            (await Staff.sum("totalScore", { where: { isActive: true } })) /
+              totalStaff,
+          )
+        : 0;
+
+    res.json({
+      code: 200,
+      message: "success",
+      data: {
+        totalDepartments,
+        totalStaff,
+        totalViolations,
+        totalTalks,
+        pendingViolations,
+        warningStaff,
+        pendingRectification,
+        avgScore,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({
+      code: 500,
+      message: "查询失败",
+      error: error.message,
+    });
+  }
+});
+
+router.get("/department-ranking", async (req, res) => {
+  try {
+    const { startDate, endDate, limit = 10 } = req.query;
+
+    const departments = await Department.findAll({
+      where: { isActive: true },
+      include: [
+        {
+          model: Staff,
+          as: "staff",
+          where: { isActive: true },
+          required: false,
+        },
+      ],
+      order: [["totalScore", "DESC"]],
+      limit: parseInt(limit),
+    });
+
+    const result = departments.map((dept, index) => ({
+      rank: index + 1,
+      departmentId: dept.id,
+      departmentName: dept.name,
+      director: dept.director,
+      totalScore: dept.totalScore,
+      staffCount: dept.staff ? dept.staff.length : 0,
+      warningCount: dept.staff
+        ? dept.staff.filter((s) => s.isUnderWarning).length
+        : 0,
+    }));
+
+    res.json({
+      code: 200,
+      message: "success",
+      data: result,
+    });
+  } catch (error) {
+    res.status(500).json({
+      code: 500,
+      message: "查询失败",
+      error: error.message,
+    });
+  }
+});
+
+router.get("/violation-by-rule", async (req, res) => {
+  try {
+    const { startDate, endDate, departmentId } = req.query;
+
+    const where = {
+      status: { [Op.in]: ["已确认", "已处理"] },
+      isDeducted: true,
+    };
+
+    if (startDate)
+      where.violationTime = {
+        ...where.violationTime,
+        [Op.gte]: new Date(startDate),
+      };
+    if (endDate)
+      where.violationTime = {
+        ...where.violationTime,
+        [Op.lte]: new Date(endDate),
+      };
+    if (departmentId) where.departmentId = departmentId;
+
+    const violations = await ViolationRecord.findAll({
+      where,
+      include: [{ model: RuleItem, as: "ruleItem" }],
+    });
+
+    const ruleStats = {};
+
+    violations.forEach((v) => {
+      const ruleItem = v.ruleItem;
+      if (!ruleItem) return;
+
+      const key = ruleItem.ruleNumber;
+      if (!ruleStats[key]) {
+        ruleStats[key] = {
+          ruleNumber: ruleItem.ruleNumber,
+          ruleTitle: ruleItem.ruleTitle,
+          count: 0,
+          totalDeduction: 0,
+          items: {},
+        };
+      }
+      ruleStats[key].count++;
+      ruleStats[key].totalDeduction += v.deductionScore || 0;
+
+      const itemKey = ruleItem.id;
+      if (!ruleStats[key].items[itemKey]) {
+        ruleStats[key].items[itemKey] = {
+          ruleItemId: ruleItem.id,
+          itemTitle: ruleItem.itemTitle,
+          count: 0,
+          totalDeduction: 0,
+        };
+      }
+      ruleStats[key].items[itemKey].count++;
+      ruleStats[key].items[itemKey].totalDeduction += v.deductionScore || 0;
+    });
+
+    const result = Object.values(ruleStats)
+      .sort((a, b) => b.count - a.count)
+      .map((rule) => ({
+        ...rule,
+        items: Object.values(rule.items).sort((a, b) => b.count - a.count),
+      }));
+
+    const topItems = [];
+    result.forEach((rule) => {
+      rule.items.forEach((item) => {
+        topItems.push({
+          ...item,
+          ruleNumber: rule.ruleNumber,
+          ruleTitle: rule.ruleTitle,
+        });
+      });
+    });
+    topItems.sort((a, b) => b.count - a.count);
+
+    res.json({
+      code: 200,
+      message: "success",
+      data: {
+        byRule: result,
+        topItems: topItems.slice(0, 10),
+      },
+    });
+  } catch (error) {
+    res.status(500).json({
+      code: 500,
+      message: "查询失败",
+      error: error.message,
+    });
+  }
+});
+
+router.get("/violation-by-type", async (req, res) => {
+  try {
+    const { startDate, endDate, departmentId } = req.query;
+    const where = {
+      status: { [Op.in]: ["已确认", "已处理"] },
+    };
+
+    if (startDate)
+      where.violationTime = {
+        ...where.violationTime,
+        [Op.gte]: new Date(startDate),
+      };
+    if (endDate)
+      where.violationTime = {
+        ...where.violationTime,
+        [Op.lte]: new Date(endDate),
+      };
+    if (departmentId) where.departmentId = departmentId;
+
+    const violations = await ViolationRecord.findAll({ where });
+
+    const typeStats = {};
+    violations.forEach((v) => {
+      const type = v.violationType;
+      if (!typeStats[type]) {
+        typeStats[type] = { type, count: 0, totalDeduction: 0, totalAmount: 0 };
+      }
+      typeStats[type].count++;
+      typeStats[type].totalDeduction += v.deductionScore || 0;
+      typeStats[type].totalAmount += parseFloat(v.involvedAmount || 0);
+    });
+
+    const result = Object.values(typeStats).sort((a, b) => b.count - a.count);
+
+    res.json({
+      code: 200,
+      message: "success",
+      data: result,
+    });
+  } catch (error) {
+    res.status(500).json({
+      code: 500,
+      message: "查询失败",
+      error: error.message,
+    });
+  }
+});
+
+router.get("/violation-by-source", async (req, res) => {
+  try {
+    const { startDate, endDate } = req.query;
+    const where = {
+      status: { [Op.in]: ["已确认", "已处理"] },
+    };
+
+    if (startDate)
+      where.violationTime = {
+        ...where.violationTime,
+        [Op.gte]: new Date(startDate),
+      };
+    if (endDate)
+      where.violationTime = {
+        ...where.violationTime,
+        [Op.lte]: new Date(endDate),
+      };
+
+    const violations = await ViolationRecord.findAll({ where });
+
+    const sourceStats = {};
+    violations.forEach((v) => {
+      const source = v.sourceType || "其他";
+      if (!sourceStats[source]) {
+        sourceStats[source] = { source, count: 0 };
+      }
+      sourceStats[source].count++;
+    });
+
+    const result = Object.values(sourceStats).sort((a, b) => b.count - a.count);
+
+    res.json({
+      code: 200,
+      message: "success",
+      data: result,
+    });
+  } catch (error) {
+    res.status(500).json({
+      code: 500,
+      message: "查询失败",
+      error: error.message,
+    });
+  }
+});
+
+router.get("/violation-trend", async (req, res) => {
+  try {
+    const { months = 6 } = req.query;
+    const result = [];
+    const now = new Date();
+
+    for (let i = months - 1; i >= 0; i--) {
+      const date = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const nextMonth = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
+
+      const count = await ViolationRecord.count({
+        where: {
+          status: { [Op.in]: ["已确认", "已处理"] },
+          violationTime: {
+            [Op.gte]: date,
+            [Op.lt]: nextMonth,
+          },
+        },
+      });
+
+      const monthStr = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+      result.push({ month: monthStr, count });
+    }
+
+    res.json({
+      code: 200,
+      message: "success",
+      data: result,
+    });
+  } catch (error) {
+    res.status(500).json({
+      code: 500,
+      message: "查询失败",
+      error: error.message,
+    });
+  }
+});
+
+router.get("/score-distribution", async (req, res) => {
+  try {
+    const staff = await Staff.findAll({
+      where: { isActive: true },
+      attributes: ["totalScore"],
+    });
+
+    const distribution = {
+      excellent: 0,
+      good: 0,
+      average: 0,
+      warning: 0,
+      poor: 0,
+    };
+
+    staff.forEach((s) => {
+      const score = s.totalScore;
+      if (score >= 90) distribution.excellent++;
+      else if (score >= 80) distribution.good++;
+      else if (score >= 70) distribution.average++;
+      else if (score >= 60) distribution.warning++;
+      else distribution.poor++;
+    });
+
+    const total = staff.length;
+    const result = [
+      {
+        level: "优秀(90-100)",
+        count: distribution.excellent,
+        percentage: total
+          ? Math.round((distribution.excellent / total) * 100)
+          : 0,
+        color: "#52c41a",
+      },
+      {
+        level: "良好(80-89)",
+        count: distribution.good,
+        percentage: total ? Math.round((distribution.good / total) * 100) : 0,
+        color: "#1890ff",
+      },
+      {
+        level: "一般(70-79)",
+        count: distribution.average,
+        percentage: total
+          ? Math.round((distribution.average / total) * 100)
+          : 0,
+        color: "#faad14",
+      },
+      {
+        level: "预警(60-69)",
+        count: distribution.warning,
+        percentage: total
+          ? Math.round((distribution.warning / total) * 100)
+          : 0,
+        color: "#fa8c16",
+      },
+      {
+        level: "重点关注(<60)",
+        count: distribution.poor,
+        percentage: total ? Math.round((distribution.poor / total) * 100) : 0,
+        color: "#f5222d",
+      },
+    ];
+
+    res.json({
+      code: 200,
+      message: "success",
+      data: result,
+    });
+  } catch (error) {
+    res.status(500).json({
+      code: 500,
+      message: "查询失败",
+      error: error.message,
+    });
+  }
+});
+
+router.get("/staff-ranking", async (req, res) => {
+  try {
+    const { departmentId, limit = 10, order = "desc" } = req.query;
+
+    const where = { isActive: true };
+    if (departmentId) where.departmentId = departmentId;
+
+    const staff = await Staff.findAll({
+      where,
+      include: [
+        { model: Department, as: "department", attributes: ["id", "name"] },
+      ],
+      order: [["totalScore", order === "asc" ? "ASC" : "DESC"]],
+      limit: parseInt(limit),
+    });
+
+    res.json({
+      code: 200,
+      message: "success",
+      data: staff,
+    });
+  } catch (error) {
+    res.status(500).json({
+      code: 500,
+      message: "查询失败",
+      error: error.message,
+    });
+  }
+});
+
+module.exports = router;
