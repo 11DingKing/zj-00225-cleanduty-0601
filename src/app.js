@@ -13,6 +13,7 @@ const violationRecordsRouter = require("./routes/violationRecords");
 const inspectionsRouter = require("./routes/inspections");
 const talkRecordsRouter = require("./routes/talkRecords");
 const statisticsRouter = require("./routes/statistics");
+const periodEvaluationsRouter = require("./routes/periodEvaluations");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -37,7 +38,7 @@ app.get("/", (req, res) => {
   res.json({
     code: 200,
     message: "医疗机构廉洁从业考评管理系统 API",
-    version: "1.0.0",
+    version: "1.1.0",
     endpoints: {
       九项准则: "/api/rule-items",
       科室管理: "/api/departments",
@@ -46,6 +47,7 @@ app.get("/", (req, res) => {
       检查管理: "/api/inspections",
       谈话记录: "/api/talk-records",
       统计分析: "/api/statistics",
+      周期考评: "/api/period-evaluations",
     },
   });
 });
@@ -57,6 +59,7 @@ app.use("/api/violation-records", violationRecordsRouter);
 app.use("/api/inspections", inspectionsRouter);
 app.use("/api/talk-records", talkRecordsRouter);
 app.use("/api/statistics", statisticsRouter);
+app.use("/api/period-evaluations", periodEvaluationsRouter);
 
 app.use((req, res) => {
   res.status(404).json({
@@ -113,6 +116,46 @@ async function startServer() {
         "  - GET  /api/statistics/violation-by-rule   按准则违规统计",
       );
       console.log("  - GET  /api/statistics/violation-trend     违规趋势");
+      console.log("  ========== 周期考评模块 ==========");
+      console.log(
+        "  - GET  /api/period-evaluations/periods                考评周期列表",
+      );
+      console.log(
+        "  - POST /api/period-evaluations/periods                创建考评周期",
+      );
+      console.log(
+        "  - POST /api/period-evaluations/periods/:id/start-commitment  开启承诺期",
+      );
+      console.log(
+        "  - POST /api/period-evaluations/periods/:id/start-evaluation  进入考评阶段",
+      );
+      console.log(
+        "  - POST /api/period-evaluations/periods/:periodId/calculate  计算周期考评",
+      );
+      console.log(
+        "  - GET  /api/period-evaluations/periods/:periodId/overview   周期概览",
+      );
+      console.log(
+        "  - GET  /api/period-evaluations/commitments              承诺记录列表",
+      );
+      console.log(
+        "  - POST /api/period-evaluations/commitments/:id/sign     签署承诺书",
+      );
+      console.log(
+        "  - GET  /api/period-evaluations/periods/:periodId/uncommitted-staff  未签署人员",
+      );
+      console.log(
+        "  - GET  /api/period-evaluations/summaries                周期汇总列表",
+      );
+      console.log(
+        "  - GET  /api/period-evaluations/level-change-logs        等级变化留痕",
+      );
+      console.log(
+        "  - GET  /api/period-evaluations/department-ranking-by-cards  按红黄牌科室排名",
+      );
+      console.log(
+        "  - GET  /api/period-evaluations/staff/:staffId/history   人员考评历史",
+      );
       console.log("");
     });
   } catch (error) {

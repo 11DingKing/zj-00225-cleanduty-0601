@@ -1,10 +1,31 @@
 const express = require("express");
 const router = express.Router();
-const { ViolationRecord, Staff, Department, RuleItem } = require("../models");
+const {
+  ViolationRecord,
+  Staff,
+  Department,
+  RuleItem,
+  IntegrityPeriod,
+} = require("../models");
 const { Op } = require("sequelize");
 
 const WARNING_THRESHOLD = 80;
 const FOCUS_THRESHOLD = 70;
+
+function getQuarter(date) {
+  return Math.floor(date.getMonth() / 3) + 1;
+}
+
+async function findPeriodByDate(date) {
+  if (!date) return null;
+  const d = new Date(date);
+  const year = d.getFullYear();
+  const quarter = getQuarter(d);
+  const period = await IntegrityPeriod.findOne({
+    where: { year, quarter },
+  });
+  return period;
+}
 
 function generateRecordNo() {
   const date = new Date();
@@ -129,13 +150,23 @@ router.get("/:id", async (req, res) => {
 
 router.post("/", async (req, res) => {
   try {
-    const { staffId, deductionScore, ...rest } = req.body;
+    const { staffId, deductionScore, violationTime, periodId, ...rest } =
+      req.body;
 
     const staff = staffId ? await Staff.findByPk(staffId) : null;
+
+    let actualPeriodId = periodId;
+    if (!actualPeriodId && violationTime) {
+      const period = await findPeriodByDate(violationTime);
+      if (period) actualPeriodId = period.id;
+    }
 
     const record = await ViolationRecord.create({
       ...rest,
       staffId,
+      deductionScore,
+      violationTime,
+      periodId: actualPeriodId,
       departmentId: staff ? staff.departmentId : rest.departmentId,
       recordNo: generateRecordNo(),
     });
@@ -164,7 +195,19 @@ router.put("/:id", async (req, res) => {
       });
     }
 
-    await record.update(req.body);
+    const { violationTime, periodId, ...rest } = req.body;
+
+    let actualPeriodId = periodId;
+    if (actualPeriodId === undefined && violationTime) {
+      const period = await findPeriodByDate(violationTime);
+      if (period) actualPeriodId = period.id;
+    }
+
+    const updateData = { ...rest };
+    if (violationTime !== undefined) updateData.violationTime = violationTime;
+    if (actualPeriodId !== undefined) updateData.periodId = actualPeriodId;
+
+    await record.update(updateData);
     res.json({
       code: 200,
       message: "更新成功",
