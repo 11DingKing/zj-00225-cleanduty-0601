@@ -12,14 +12,13 @@ const {
   RuleItem,
 } = require("../models");
 const { Op, fn, col, literal } = require("sequelize");
+const {
+  THRESHOLDS,
+  resolveIntegrityLevel,
+} = require("../services/assessmentChain");
 
-const EXCELLENT_THRESHOLD = 90;
-const GOOD_THRESHOLD = 80;
-const AVERAGE_THRESHOLD = 70;
-const WARNING_THRESHOLD = 60;
-
-const YELLOW_CARD_SCORE = WARNING_THRESHOLD + 20;
-const RED_CARD_SCORE = WARNING_THRESHOLD;
+const YELLOW_CARD_SCORE = THRESHOLDS.WARNING + 20;
+const RED_CARD_SCORE = THRESHOLDS.WARNING;
 
 function getQuarter(date) {
   return Math.floor(date.getMonth() / 3) + 1;
@@ -30,14 +29,6 @@ function getQuarterDateRange(year, quarter) {
   const startDate = new Date(year, startMonth, 1);
   const endDate = new Date(year, startMonth + 3, 0, 23, 59, 59);
   return { startDate, endDate };
-}
-
-function calculateIntegrityLevel(score) {
-  if (score >= EXCELLENT_THRESHOLD) return "优秀";
-  if (score >= GOOD_THRESHOLD) return "良好";
-  if (score >= AVERAGE_THRESHOLD) return "一般";
-  if (score >= WARNING_THRESHOLD) return "预警";
-  return "重点关注";
 }
 
 function calculateWarningCard(score) {
@@ -539,7 +530,7 @@ router.post("/periods/:periodId/calculate", async (req, res) => {
 
       const initialScore = 100;
       const finalScore = Math.max(0, initialScore - totalDeduction);
-      const integrityLevel = calculateIntegrityLevel(finalScore);
+      const integrityLevel = resolveIntegrityLevel(finalScore);
       const warningCard = calculateWarningCard(finalScore);
 
       const hasCommitment = !!staffCommitment;

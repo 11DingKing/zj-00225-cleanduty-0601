@@ -11,6 +11,7 @@ const {
   IntegrityPeriod,
 } = require("../models");
 const { Op, fn, col, literal } = require("sequelize");
+const { THRESHOLDS } = require("../services/assessmentChain");
 
 router.get("/overview", async (req, res) => {
   try {
@@ -440,17 +441,17 @@ router.get("/score-distribution", async (req, res) => {
 
     staff.forEach((s) => {
       const score = s.totalScore;
-      if (score >= 90) distribution.excellent++;
-      else if (score >= 80) distribution.good++;
-      else if (score >= 70) distribution.average++;
-      else if (score >= 60) distribution.warning++;
+      if (score >= THRESHOLDS.EXCELLENT) distribution.excellent++;
+      else if (score >= THRESHOLDS.GOOD) distribution.good++;
+      else if (score >= THRESHOLDS.AVERAGE) distribution.average++;
+      else if (score >= THRESHOLDS.WARNING) distribution.warning++;
       else distribution.poor++;
     });
 
     const total = staff.length;
     const result = [
       {
-        level: "优秀(90-100)",
+        level: `优秀(${THRESHOLDS.EXCELLENT}-100)`,
         count: distribution.excellent,
         percentage: total
           ? Math.round((distribution.excellent / total) * 100)
@@ -458,13 +459,13 @@ router.get("/score-distribution", async (req, res) => {
         color: "#52c41a",
       },
       {
-        level: "良好(80-89)",
+        level: `良好(${THRESHOLDS.GOOD}-${THRESHOLDS.EXCELLENT - 1})`,
         count: distribution.good,
         percentage: total ? Math.round((distribution.good / total) * 100) : 0,
         color: "#1890ff",
       },
       {
-        level: "一般(70-79)",
+        level: `一般(${THRESHOLDS.AVERAGE}-${THRESHOLDS.GOOD - 1})`,
         count: distribution.average,
         percentage: total
           ? Math.round((distribution.average / total) * 100)
@@ -472,7 +473,7 @@ router.get("/score-distribution", async (req, res) => {
         color: "#faad14",
       },
       {
-        level: "预警(60-69)",
+        level: `预警(${THRESHOLDS.WARNING}-${THRESHOLDS.AVERAGE - 1})`,
         count: distribution.warning,
         percentage: total
           ? Math.round((distribution.warning / total) * 100)
@@ -480,7 +481,7 @@ router.get("/score-distribution", async (req, res) => {
         color: "#fa8c16",
       },
       {
-        level: "重点关注(<60)",
+        level: `重点关注(<${THRESHOLDS.WARNING})`,
         count: distribution.poor,
         percentage: total ? Math.round((distribution.poor / total) * 100) : 0,
         color: "#f5222d",

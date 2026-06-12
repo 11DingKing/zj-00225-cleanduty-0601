@@ -8,6 +8,12 @@ const {
   RuleItem,
 } = require("../models");
 const { Op } = require("sequelize");
+const {
+  resolveArchiveStatus,
+  resolveIsUnderWarning,
+  recalculateDepartmentAvg,
+} = require("../services/assessmentChain");
+const sequelize = require("../config/database");
 
 router.get("/", async (req, res) => {
   try {
@@ -146,20 +152,53 @@ router.post("/", async (req, res) => {
 
 router.put("/:id", async (req, res) => {
   try {
-    const staff = await Staff.findByPk(req.params.id);
-    if (!staff) {
+    const result = await sequelize.transaction(async (t) => {
+      const staff = await Staff.findByPk(req.params.id, {
+        transaction: t,
+        lock: true,
+      });
+      if (!staff) {
+        throw new Error("STAFF_NOT_FOUND");
+      }
+
+      const updateData = { ...req.body };
+      const oldDeptId = staff.departmentId;
+
+      if (updateData.totalScore !== undefined) {
+        updateData.archiveStatus = resolveArchiveStatus(updateData.totalScore);
+        updateData.isUnderWarning = resolveIsUnderWarning(
+          updateData.totalScore,
+        );
+      }
+
+      await staff.update(updateData, { transaction: t });
+
+      const newDeptId =
+        updateData.departmentId !== undefined
+          ? updateData.departmentId
+          : oldDeptId;
+      if (newDeptId) {
+        await recalculateDepartmentAvg(newDeptId, t);
+      }
+      if (oldDeptId && oldDeptId !== newDeptId) {
+        await recalculateDepartmentAvg(oldDeptId, t);
+      }
+
+      return staff;
+    });
+
+    res.json({
+      code: 200,
+      message: "更新成功",
+      data: result,
+    });
+  } catch (error) {
+    if (error.message === "STAFF_NOT_FOUND") {
       return res.status(404).json({
         code: 404,
         message: "人员不存在",
       });
     }
-    await staff.update(req.body);
-    res.json({
-      code: 200,
-      message: "更新成功",
-      data: staff,
-    });
-  } catch (error) {
     res.status(500).json({
       code: 500,
       message: "更新失败",

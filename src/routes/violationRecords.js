@@ -8,9 +8,7 @@ const {
   IntegrityPeriod,
 } = require("../models");
 const { Op } = require("sequelize");
-
-const WARNING_THRESHOLD = 80;
-const FOCUS_THRESHOLD = 70;
+const { confirmViolationAndDeduct } = require("../services/assessmentChain");
 
 function getQuarter(date) {
   return Math.floor(date.getMonth() / 3) + 1;
@@ -224,81 +222,29 @@ router.put("/:id", async (req, res) => {
 
 router.post("/:id/confirm", async (req, res) => {
   try {
-    const record = await ViolationRecord.findByPk(req.params.id);
-    if (!record) {
-      return res.status(404).json({
-        code: 404,
-        message: "违规记录不存在",
-      });
-    }
-
-    if (record.isDeducted) {
-      return res.status(400).json({
-        code: 400,
-        message: "该违规记录已完成扣分，不可重复操作",
-      });
-    }
-
     const { handleResult, deductionScore } = req.body;
-    const finalDeduction = deductionScore || record.deductionScore || 0;
-
-    if (record.staffId) {
-      const staff = await Staff.findByPk(record.staffId);
-      if (staff) {
-        const newScore = Math.max(0, staff.totalScore - finalDeduction);
-        const newViolationCount = staff.violationCount + 1;
-
-        let archiveStatus = "正常";
-        let isUnderWarning = false;
-
-        if (newScore <= FOCUS_THRESHOLD) {
-          archiveStatus = "重点关注";
-          isUnderWarning = true;
-        } else if (newScore <= WARNING_THRESHOLD) {
-          archiveStatus = "预警";
-          isUnderWarning = true;
-        }
-
-        await staff.update({
-          totalScore: newScore,
-          violationCount: newViolationCount,
-          archiveStatus,
-          isUnderWarning,
-        });
-
-        if (staff.departmentId) {
-          const dept = await Department.findByPk(staff.departmentId);
-          if (dept) {
-            const deptStaff = await Staff.findAll({
-              where: { departmentId: staff.departmentId, isActive: true },
-            });
-            const avgScore =
-              deptStaff.length > 0
-                ? Math.round(
-                    deptStaff.reduce((sum, s) => sum + s.totalScore, 0) /
-                      deptStaff.length,
-                  )
-                : 100;
-            await dept.update({ totalScore: avgScore });
-          }
-        }
-      }
-    }
-
-    await record.update({
-      status: "已确认",
-      deductionScore: finalDeduction,
-      isDeducted: true,
-      handleResult: handleResult || record.handleResult,
-      handleTime: new Date(),
+    const record = await confirmViolationAndDeduct(req.params.id, {
+      handleResult,
+      deductionScore,
     });
-
     res.json({
       code: 200,
       message: "违规已确认并完成扣分",
       data: record,
     });
   } catch (error) {
+    if (error.message === "VIOLATION_NOT_FOUND") {
+      return res.status(404).json({
+        code: 404,
+        message: "违规记录不存在",
+      });
+    }
+    if (error.message === "ALREADY_DEDUCTED") {
+      return res.status(400).json({
+        code: 400,
+        message: "该违规记录已完成扣分，不可重复操作",
+      });
+    }
     res.status(500).json({
       code: 500,
       message: "确认失败",
