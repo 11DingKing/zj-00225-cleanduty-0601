@@ -2,6 +2,9 @@ const express = require("express");
 const router = express.Router();
 const { TalkRecord, Staff, Department, ViolationRecord } = require("../models");
 const { Op } = require("sequelize");
+const {
+  updateStaffAfterRectification,
+} = require("../services/integrityScoreService");
 
 function generateTalkNo() {
   const date = new Date();
@@ -264,19 +267,7 @@ router.post("/:id/complete-rectification", async (req, res) => {
     });
 
     if (talk.staffId) {
-      const staff = await Staff.findByPk(talk.staffId);
-      if (staff && staff.totalScore > 70) {
-        let archiveStatus = "正常";
-        let isUnderWarning = false;
-        if (staff.totalScore <= 70) {
-          archiveStatus = "重点关注";
-          isUnderWarning = true;
-        } else if (staff.totalScore <= 80) {
-          archiveStatus = "预警";
-          isUnderWarning = true;
-        }
-        await staff.update({ archiveStatus, isUnderWarning });
-      }
+      await updateStaffAfterRectification(talk.staffId);
     }
 
     res.json({

@@ -11,7 +11,11 @@ const {
   IntegrityPeriod,
 } = require("../models");
 const { Op, fn, col, literal } = require("sequelize");
-const { THRESHOLDS } = require("../services/assessmentChain");
+const {
+  THRESHOLDS,
+  calculateScoreDistribution,
+  calculateDepartmentRankingByCard,
+} = require("../services/integrityScoreService");
 
 router.get("/overview", async (req, res) => {
   try {
@@ -90,66 +94,21 @@ router.get("/department-ranking", async (req, res) => {
         ],
       });
 
-      const deptMap = {};
+      const ranking = calculateDepartmentRankingByCard(summaries, limit);
 
-      for (const s of summaries) {
-        if (!s.department) continue;
-        const deptId = s.department.id;
-        if (!deptMap[deptId]) {
-          deptMap[deptId] = {
-            departmentId: deptId,
-            departmentName: s.department.name,
-            director: s.department.director,
-            staffCount: 0,
-            redCardCount: 0,
-            yellowCardCount: 0,
-            noCardCount: 0,
-            avgScore: 0,
-            totalScore: 0,
-            warningCount: 0,
-          };
-        }
-        deptMap[deptId].staffCount++;
-        deptMap[deptId].totalScore += s.finalScore;
-        if (s.warningCard === "红牌") {
-          deptMap[deptId].redCardCount++;
-          deptMap[deptId].warningCount++;
-        } else if (s.warningCard === "黄牌") {
-          deptMap[deptId].yellowCardCount++;
-          deptMap[deptId].warningCount++;
-        } else deptMap[deptId].noCardCount++;
-      }
-
-      const result = Object.values(deptMap)
-        .map((d) => ({
-          ...d,
-          avgScore:
-            d.staffCount > 0 ? Math.round(d.totalScore / d.staffCount) : 0,
-          cardPenalty: d.redCardCount * 3 + d.yellowCardCount * 1,
-        }))
-        .sort((a, b) => {
-          if (a.cardPenalty !== b.cardPenalty)
-            return a.cardPenalty - b.cardPenalty;
-          if (b.redCardCount !== a.redCardCount)
-            return a.redCardCount - b.redCardCount;
-          if (b.yellowCardCount !== a.yellowCardCount)
-            return a.yellowCardCount - b.yellowCardCount;
-          return b.avgScore - a.avgScore;
-        })
-        .slice(0, parseInt(limit))
-        .map((d, i) => ({
-          rank: i + 1,
-          departmentId: d.departmentId,
-          departmentName: d.departmentName,
-          director: d.director,
-          totalScore: d.avgScore,
-          staffCount: d.staffCount,
-          warningCount: d.warningCount,
-          redCardCount: d.redCardCount,
-          yellowCardCount: d.yellowCardCount,
-          cardPenalty: d.cardPenalty,
-          rankMode: "按红黄牌数量排名",
-        }));
+      const result = ranking.map((d, i) => ({
+        rank: i + 1,
+        departmentId: d.departmentId,
+        departmentName: d.departmentName,
+        director: d.director,
+        totalScore: d.avgScore,
+        staffCount: d.staffCount,
+        warningCount: d.warningCount,
+        redCardCount: d.redCardCount,
+        yellowCardCount: d.yellowCardCount,
+        cardPenalty: d.cardPenalty,
+        rankMode: "按红黄牌数量排名",
+      }));
 
       return res.json({
         code: 200,
@@ -431,22 +390,7 @@ router.get("/score-distribution", async (req, res) => {
       attributes: ["totalScore"],
     });
 
-    const distribution = {
-      excellent: 0,
-      good: 0,
-      average: 0,
-      warning: 0,
-      poor: 0,
-    };
-
-    staff.forEach((s) => {
-      const score = s.totalScore;
-      if (score >= THRESHOLDS.EXCELLENT) distribution.excellent++;
-      else if (score >= THRESHOLDS.GOOD) distribution.good++;
-      else if (score >= THRESHOLDS.AVERAGE) distribution.average++;
-      else if (score >= THRESHOLDS.WARNING) distribution.warning++;
-      else distribution.poor++;
-    });
+    const distribution = calculateScoreDistribution(staff);
 
     const total = staff.length;
     const result = [

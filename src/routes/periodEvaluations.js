@@ -13,12 +13,11 @@ const {
 } = require("../models");
 const { Op, fn, col, literal } = require("sequelize");
 const {
-  THRESHOLDS,
+  calculatePeriodSummaries,
+  calculateDepartmentRankingByCard,
   resolveIntegrityLevel,
-} = require("../services/assessmentChain");
-
-const YELLOW_CARD_SCORE = THRESHOLDS.WARNING + 20;
-const RED_CARD_SCORE = THRESHOLDS.WARNING;
+  calculateWarningCard,
+} = require("../services/integrityScoreService");
 
 function getQuarter(date) {
   return Math.floor(date.getMonth() / 3) + 1;
@@ -29,12 +28,6 @@ function getQuarterDateRange(year, quarter) {
   const startDate = new Date(year, startMonth, 1);
   const endDate = new Date(year, startMonth + 3, 0, 23, 59, 59);
   return { startDate, endDate };
-}
-
-function calculateWarningCard(score) {
-  if (score <= RED_CARD_SCORE) return "红牌";
-  if (score <= YELLOW_CARD_SCORE) return "黄牌";
-  return "无";
 }
 
 function generateNo(prefix) {
@@ -452,257 +445,25 @@ router.get("/periods/:periodId/uncommitted-staff", async (req, res) => {
 router.post("/periods/:periodId/calculate", async (req, res) => {
   try {
     const { periodId } = req.params;
-    const period = await IntegrityPeriod.findByPk(periodId);
-    if (!period) {
+    const { operatorId, operatorName } = req.body;
+
+    const { period, results } = await calculatePeriodSummaries(periodId, {
+      operatorId,
+      operatorName,
+    });
+
+    res.json({
+      code: 200,
+      message: `周期考评计算完成，共处理${results.length}名人员`,
+      data: results,
+    });
+  } catch (error) {
+    if (error.message === "PERIOD_NOT_FOUND") {
       return res.status(404).json({
         code: 404,
         message: "考评周期不存在",
       });
     }
-
-    const { operatorId, operatorName } = req.body;
-    const staffList = await Staff.findAll({ where: { isActive: true } });
-
-    const results = [];
-    const violations = await ViolationRecord.findAll({
-      where: {
-        [Op.or]: [
-          { periodId: periodId },
-          {
-            violationTime: {
-              [Op.between]: [period.startDate, period.endDate],
-            },
-          },
-        ],
-        status: { [Op.in]: ["已确认", "已处理"] },
-        isDeducted: true,
-      },
-    });
-
-    const commitments = await IntegrityCommitment.findAll({
-      where: { periodId },
-    });
-
-    const ruleItems = await RuleItem.findAll({ where: { isActive: true } });
-    const ruleNumbers = [...new Set(ruleItems.map((r) => r.ruleNumber))];
-
-    for (const staff of staffList) {
-      const staffViolations = violations.filter((v) => v.staffId === staff.id);
-      const staffCommitment = commitments.find((c) => c.staffId === staff.id);
-
-      const ruleScores = {};
-      let selfCheckDeduction = 0;
-      let mutualCheckDeduction = 0;
-      let totalDeduction = 0;
-
-      for (const rn of ruleNumbers) {
-        const ruleItemsOfRN = ruleItems.filter((r) => r.ruleNumber === rn);
-        const maxPossible = ruleItemsOfRN.reduce(
-          (s, r) => s + (r.maxScore || 0),
-          0,
-        );
-        const violationsOfRN = staffViolations.filter((v) => {
-          const ri = ruleItems.find((r) => r.id === v.ruleItemId);
-          return ri && ri.ruleNumber === rn;
-        });
-        const deductOfRN = violationsOfRN.reduce(
-          (s, v) => s + (v.deductionScore || 0),
-          0,
-        );
-        ruleScores[rn] = {
-          ruleNumber: rn,
-          ruleTitle: ruleItemsOfRN[0]?.ruleTitle || "",
-          maxScore: maxPossible,
-          deduction: deductOfRN,
-          actualScore: Math.max(0, maxPossible - deductOfRN),
-          violationCount: violationsOfRN.length,
-        };
-
-        for (const v of violationsOfRN) {
-          totalDeduction += v.deductionScore || 0;
-          if (v.sourceType === "自查") {
-            selfCheckDeduction += v.deductionScore || 0;
-          } else if (v.sourceType === "科室互查") {
-            mutualCheckDeduction += v.deductionScore || 0;
-          }
-        }
-      }
-
-      const initialScore = 100;
-      const finalScore = Math.max(0, initialScore - totalDeduction);
-      const integrityLevel = resolveIntegrityLevel(finalScore);
-      const warningCard = calculateWarningCard(finalScore);
-
-      const hasCommitment = !!staffCommitment;
-      const commitmentPassed =
-        hasCommitment && staffCommitment.signStatus === "已签署";
-
-      let evaluationStatus = "已通过";
-      if (!commitmentPassed) {
-        evaluationStatus = "不予通过";
-      }
-
-      const needTalk = warningCard === "红牌";
-
-      let summary = await PeriodSummary.findOne({
-        where: { periodId, staffId: staff.id },
-      });
-
-      const summaryData = {
-        summaryNo: summary?.summaryNo || generateNo("PS"),
-        periodId,
-        staffId: staff.id,
-        departmentId: staff.departmentId,
-        ruleScores: JSON.stringify(ruleScores),
-        selfCheckDeduction,
-        mutualCheckDeduction,
-        totalDeduction,
-        initialScore,
-        finalScore,
-        integrityLevel,
-        warningCard,
-        hasCommitment,
-        commitmentPassed,
-        evaluationStatus,
-        needTalk,
-        violationCount: staffViolations.length,
-        evaluatedAt: new Date(),
-      };
-
-      const previousLevel = summary?.integrityLevel;
-      const previousCard = summary?.warningCard;
-
-      if (summary) {
-        await summary.update(summaryData);
-      } else {
-        summary = await PeriodSummary.create(summaryData);
-      }
-
-      if (previousLevel && previousLevel !== integrityLevel) {
-        await LevelChangeLog.create({
-          periodId,
-          staffId: staff.id,
-          departmentId: staff.departmentId,
-          changeType: "等级变更",
-          previousLevel,
-          newLevel: integrityLevel,
-          previousCard,
-          newCard: warningCard,
-          changeReason: `周期考评计算，得分${finalScore}，等级由${previousLevel}变更为${integrityLevel}`,
-          operatorId,
-          operatorName,
-        });
-      }
-
-      if (previousCard !== warningCard) {
-        if (warningCard === "黄牌" && previousCard !== "黄牌") {
-          await LevelChangeLog.create({
-            periodId,
-            staffId: staff.id,
-            departmentId: staff.departmentId,
-            changeType: "黄牌挂出",
-            previousLevel,
-            newLevel: integrityLevel,
-            previousCard,
-            newCard: "黄牌",
-            changeReason: `周期考评得分${finalScore}，达到黄牌标准（≤${YELLOW_CARD_SCORE}分）`,
-            operatorId,
-            operatorName,
-          });
-        } else if (warningCard === "红牌") {
-          await LevelChangeLog.create({
-            periodId,
-            staffId: staff.id,
-            departmentId: staff.departmentId,
-            changeType: "红牌挂出",
-            previousLevel,
-            newLevel: integrityLevel,
-            previousCard,
-            newCard: "红牌",
-            changeReason: `周期考评得分${finalScore}，达到红牌标准（≤${RED_CARD_SCORE}分），直接进入谈话名单`,
-            operatorId,
-            operatorName,
-          });
-        } else if (
-          warningCard === "无" &&
-          previousCard &&
-          previousCard !== "无"
-        ) {
-          const logType = previousCard === "红牌" ? "红牌解除" : "黄牌解除";
-          await LevelChangeLog.create({
-            periodId,
-            staffId: staff.id,
-            departmentId: staff.departmentId,
-            changeType: logType,
-            previousLevel,
-            newLevel: integrityLevel,
-            previousCard,
-            newCard: "无",
-            changeReason: `周期考评得分${finalScore}，解除${previousCard}`,
-            operatorId,
-            operatorName,
-          });
-        }
-      }
-
-      if (needTalk && !summary.talkTriggered) {
-        await LevelChangeLog.create({
-          periodId,
-          staffId: staff.id,
-          departmentId: staff.departmentId,
-          changeType: "进入谈话名单",
-          previousLevel,
-          newLevel: integrityLevel,
-          previousCard,
-          newCard: warningCard,
-          changeReason: `周期考评挂红牌，自动进入谈话名单`,
-          operatorId,
-          operatorName,
-        });
-
-        const existingTalk = await TalkRecord.findOne({
-          where: {
-            periodSummaryId: summary.id,
-            status: { [Op.in]: ["待谈话", "谈话完成", "整改中"] },
-          },
-        });
-
-        if (!existingTalk) {
-          await TalkRecord.create({
-            talkNo: generateNo("TJ"),
-            periodId,
-            periodSummaryId: summary.id,
-            staffId: staff.id,
-            departmentId: staff.departmentId,
-            talkType: "警示谈话",
-            talkLevel: "严重",
-            talkReason: `【${period.periodName}】周期廉洁考评得分${finalScore}，挂红牌，需进行警示谈话`,
-            status: "待谈话",
-          });
-          await summary.update({ talkTriggered: true });
-        }
-      }
-
-      results.push({
-        staffId: staff.id,
-        staffName: staff.name,
-        finalScore,
-        integrityLevel,
-        warningCard,
-        needTalk,
-        commitmentPassed,
-        evaluationStatus,
-      });
-    }
-
-    await period.update({ status: "已完成" });
-
-    res.json({
-      code: 200,
-      message: `周期考评计算完成，共处理${staffList.length}名人员`,
-      data: results,
-    });
-  } catch (error) {
     res.status(500).json({
       code: 500,
       message: "周期考评计算失败",
@@ -913,63 +674,21 @@ router.get("/department-ranking-by-cards", async (req, res) => {
       ],
     });
 
-    const deptMap = {};
+    const ranking = calculateDepartmentRankingByCard(summaries, limit);
 
-    for (const s of summaries) {
-      if (!s.department) continue;
-      const deptId = s.department.id;
-      if (!deptMap[deptId]) {
-        deptMap[deptId] = {
-          departmentId: deptId,
-          departmentName: s.department.name,
-          director: s.department.director,
-          staffCount: 0,
-          redCardCount: 0,
-          yellowCardCount: 0,
-          noCardCount: 0,
-          avgScore: 0,
-          totalScore: 0,
-          uncommittedCount: 0,
-        };
-      }
-      deptMap[deptId].staffCount++;
-      deptMap[deptId].totalScore += s.finalScore;
-      if (s.warningCard === "红牌") deptMap[deptId].redCardCount++;
-      else if (s.warningCard === "黄牌") deptMap[deptId].yellowCardCount++;
-      else deptMap[deptId].noCardCount++;
-      if (!s.commitmentPassed) deptMap[deptId].uncommittedCount++;
-    }
-
-    const result = Object.values(deptMap)
-      .map((d) => ({
-        ...d,
-        avgScore:
-          d.staffCount > 0 ? Math.round(d.totalScore / d.staffCount) : 0,
-        cardPenalty: d.redCardCount * 3 + d.yellowCardCount * 1,
-      }))
-      .sort((a, b) => {
-        if (a.cardPenalty !== b.cardPenalty)
-          return a.cardPenalty - b.cardPenalty;
-        if (b.redCardCount !== a.redCardCount)
-          return a.redCardCount - b.redCardCount;
-        if (b.yellowCardCount !== a.yellowCardCount)
-          return a.yellowCardCount - b.yellowCardCount;
-        return b.avgScore - a.avgScore;
-      })
-      .slice(0, parseInt(limit))
-      .map((d, i) => ({
-        rank: i + 1,
-        departmentId: d.departmentId,
-        departmentName: d.departmentName,
-        director: d.director,
-        staffCount: d.staffCount,
-        redCardCount: d.redCardCount,
-        yellowCardCount: d.yellowCardCount,
-        noCardCount: d.noCardCount,
-        avgScore: d.avgScore,
-        uncommittedCount: d.uncommittedCount,
-        cardPenalty: d.cardPenalty,
-      }));
+    const result = ranking.map((d, i) => ({
+      rank: i + 1,
+      departmentId: d.departmentId,
+      departmentName: d.departmentName,
+      director: d.director,
+      staffCount: d.staffCount,
+      redCardCount: d.redCardCount,
+      yellowCardCount: d.yellowCardCount,
+      noCardCount: d.noCardCount,
+      avgScore: d.avgScore,
+      uncommittedCount: d.uncommittedCount,
+      cardPenalty: d.cardPenalty,
+    }));
 
     res.json({
       code: 200,
